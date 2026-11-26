@@ -26,6 +26,7 @@ from typing import Optional
 
 from config import settings
 from scraper_engine import extract_reviews
+from external_scraper import extract_external_reviews
 
 # Disable public Swagger / OpenAPI / ReDoc schemas to prevent endpoint enumeration
 app = FastAPI(
@@ -206,6 +207,92 @@ async def trigger_scrape_reviews(job: ScrapeJobRequest, background_tasks: Backgr
     return {
         "status": "queued",
         "message": f"Scraping job queued for place ID {job.place_id}",
+        "place_id": job.place_id,
+    }
+
+
+class ExternalScrapeRequest(BaseModel):
+    place_id: int
+    target_url: str
+    platform: Optional[str] = "auto"
+    webhook_url: str
+    webhook_secret: str
+    max_reviews: Optional[int] = 200
+
+    @field_validator("webhook_url")
+    @classmethod
+    def check_ext_webhook(cls, v: str) -> str:
+        return _validate_public_webhook_url(v)
+
+    @field_validator("target_url")
+    @classmethod
+    def check_ext_target(cls, v: str) -> str:
+        parsed = urlparse(v)
+        if parsed.scheme != "https" or not parsed.hostname:
+            raise ValueError("target_url must be a valid public HTTPS URL.")
+        return _validate_public_webhook_url(v)
+
+    @field_validator("max_reviews")
+    @classmethod
+    def check_ext_max(cls, v: Optional[int]) -> int:
+        if v is None or v < 1:
+            return 100
+        return min(int(v), 500)
+
+
+async def run_external_scrape_and_notify(job: ExternalScrapeRequest):
+    print(f"[GBR-External] Queueing {job.platform} scrape for place #{job.place_id}", flush=True)
+    async with SCRAPE_SEMAPHORE:
+        try:
+            result = await extract_external_reviews(
+                target_url=job.target_url,
+                platform=job.platform,
+                max_reviews=job.max_reviews or 200,
+            )
+            reviews = result.get("reviews", [])
+            place_meta = result.get("place_meta", {})
+            print(f"[GBR-External] Extracted {len(reviews)} reviews ({place_meta.get('platform')}). Dispatching webhook...", flush=True)
+
+            payload = {
+                "place_id": job.place_id,
+                "reviews_count": len(reviews),
+                "reviews": reviews,
+                "place_meta": place_meta,
+                "status": "completed",
+            }
+            async with httpx.AsyncClient(timeout=30.0, verify=True, follow_redirects=False) as client:
+                resp = await client.post(
+                    job.webhook_url,
+                    json=payload,
+                    headers={
+                        "Content-Type": "application/json",
+                        "X-GBR-Webhook-Secret": job.webhook_secret,
+                    },
+                )
+                print(f"[GBR-External] Webhook response: {resp.status_code}", flush=True)
+        except Exception as e:
+            print(f"[GBR-External] Error during scrape: {e}", flush=True)
+            try:
+                async with httpx.AsyncClient(timeout=15.0, verify=True, follow_redirects=False) as client:
+                    await client.post(
+                        job.webhook_url,
+                        json={
+                            "place_id": job.place_id,
+                            "status": "error",
+                            "error_message": str(e),
+                        },
+                        headers={"X-GBR-Webhook-Secret": job.webhook_secret},
+                    )
+            except Exception:
+                pass
+
+
+@app.post("/api/v1/scrape-external", dependencies=[Depends(verify_api_key)])
+async def trigger_external_scrape(job: ExternalScrapeRequest, background_tasks: BackgroundTasks):
+    background_tasks.add_task(run_external_scrape_and_notify, job)
+    return {
+        "status": "queued",
+        "message": f"External review scrape queued for place ID {job.place_id}",
         "place_id": job.place_id,
     }
 
