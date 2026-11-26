@@ -187,13 +187,13 @@ async def scrape_surecritic(target_url: str, max_reviews: int = 200) -> Dict[str
                 owner_reply = _strip_tags(m_reply.group(1)) if m_reply else ""
 
                 reviews.append({
-                    "review_id": rev_uid,
+                    "google_review_id": rev_uid,
                     "author_name": author_name or "Verified Customer",
                     "author_photo_url": "",
                     "rating": rating,
                     "review_text": full_text,
-                    "relative_time": date_text or "Verified",
-                    "review_date": iso_date,
+                    "review_timestamp": date_text or "Verified",
+                    "review_datetime": iso_date or "",
                     "owner_reply": owner_reply,
                 })
                 page_added += 1
@@ -284,13 +284,13 @@ async def scrape_universal_jsonld(target_url: str, platform: str, max_reviews: i
                 seen_ids.add(rev_uid)
 
                 reviews.append({
-                    "review_id": rev_uid,
+                    "google_review_id": rev_uid,
                     "author_name": author_name or "Customer",
                     "author_photo_url": "",
                     "rating": rating,
                     "review_text": body,
-                    "relative_time": date_pub[:10] if date_pub else "Verified",
-                    "review_date": iso_date,
+                    "review_timestamp": date_pub[:10] if date_pub else "Verified",
+                    "review_datetime": iso_date or "",
                     "owner_reply": "",
                 })
                 if len(reviews) >= max_reviews:
